@@ -1,66 +1,429 @@
-import os
-import time
-import urllib.request
-import urllib.parse
-import json
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="화장품 OCR" />
+  <title>화장품 뒷면 텍스트 추출기 V3.3</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { -webkit-tap-highlight-color: transparent; font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", sans-serif; }
+    textarea { field-sizing: content; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen pb-16">
+  <header class="bg-teal-700 text-white px-4 py-3.5 sticky top-0 z-20 shadow-sm flex items-center justify-between">
+    <div class="flex items-center gap-2">
+      <span class="text-xl">🧴</span>
+      <div>
+        <h1 class="font-bold text-base leading-tight">화장품 뒷면 추출기 V3.3</h1>
+        <p class="text-[11px] text-teal-100">자동 [항목] 태깅 · OneDrive PC 연동</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-1.5">
+      <button onclick="openModal('webhookModal')" class="text-xs bg-teal-800 hover:bg-teal-900 px-2.5 py-1.5 rounded-lg font-medium">연동 URL</button>
+      <button onclick="openModal('apiModal')" class="text-xs bg-teal-800 hover:bg-teal-900 px-2.5 py-1.5 rounded-lg font-medium">API 키</button>
+    </div>
+  </header>
 
-# 1. Google Apps Script에서 발급받은 웹 앱 URL을 아래 따옴표 안에 붙여넣으세요
-WEB_APP_URL = "여기에_웹_앱_URL_붙여넣기"
+  <main class="max-w-lg mx-auto p-4 space-y-4">
+    <div id="apiAlert" class="hidden bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-center justify-between gap-2">
+      <p class="text-xs text-amber-800">Google AI Studio API 키를 등록하면 바로 인식됩니다.</p>
+      <button onclick="openModal('apiModal')" class="shrink-0 text-xs bg-amber-600 text-white px-3 py-1.5 rounded-lg font-semibold">키 입력</button>
+    </div>
 
-# 2. 파일을 저장할 내 PC의 OneDrive 폴더 경로 (원하는 하위 폴더명으로 수정 가능)
-ONEDRIVE_BASE = os.environ.get("OneDrive", os.path.expanduser("~\\OneDrive"))
-ONEDRIVE_TARGET_DIR = os.path.join(ONEDRIVE_BASE, "Cosmetic_OCR_Inbox")
+    <section class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200 space-y-3">
+      <div class="grid grid-cols-2 gap-2.5">
+        <label class="flex flex-col items-center justify-center gap-1.5 bg-teal-600 active:bg-teal-700 text-white py-3.5 px-3 rounded-xl font-semibold text-sm cursor-pointer shadow-xs transition">
+          <span class="text-xl">📷</span>
+          <span>카메라 바로 촬영</span>
+          <input type="file" accept="image/*" capture="environment" class="hidden" onchange="handleImageUpload(event)" />
+        </label>
+        <label class="flex flex-col items-center justify-center gap-1.5 bg-slate-100 active:bg-slate-200 text-slate-700 py-3.5 px-3 rounded-xl font-semibold text-sm cursor-pointer border border-slate-200 transition">
+          <span class="text-xl">🖼️</span>
+          <span>앨범에서 선택</span>
+          <input type="file" accept="image/*" class="hidden" onchange="handleImageUpload(event)" />
+        </label>
+      </div>
 
-# 폴링 주기 (초)
-POLL_INTERVAL = 5
+      <div id="previewContainer" class="hidden space-y-2 pt-1">
+        <div class="relative bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center max-h-72">
+          <img id="previewImage" src="" alt="미리보기" class="max-h-72 object-contain transition-transform duration-200" />
+        </div>
+        <div class="flex items-center justify-between text-xs">
+          <button onclick="rotateImage()" class="px-3 py-1.5 bg-slate-100 rounded-lg font-medium text-slate-700">↻ 90° 회전</button>
+          <button onclick="clearImage()" class="px-3 py-1.5 text-rose-600 font-medium">사진 지우기</button>
+        </div>
+      </div>
+    </section>
 
+    <section class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200 space-y-3">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-bold text-slate-500 uppercase tracking-wider">추출 형식 선택</span>
+      </div>
+      <div class="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+        <button id="mode-tagged" onclick="setMode('tagged')" class="mode-btn py-2 px-2 rounded-lg bg-white text-teal-700 shadow-xs transition">[항목] 구조화</button>
+        <button id="mode-ingredients" onclick="setMode('ingredients')" class="mode-btn py-2 px-2 rounded-lg text-slate-600 transition">[전성분]만 추출</button>
+        <button id="mode-raw" onclick="setMode('raw')" class="mode-btn py-2 px-2 rounded-lg text-slate-600 transition">원문 줄바꿈 보정</button>
+      </div>
 
-def fetch_and_sync():
-    os.makedirs(ONEDRIVE_TARGET_DIR, exist_ok=True)
-    req = urllib.request.Request(f"{WEB_APP_URL}?action=fetch")
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+      <button id="extractBtn" onclick="extractText()" disabled class="w-full py-3.5 rounded-xl font-bold text-sm text-white bg-slate-300 disabled:cursor-not-allowed enabled:bg-teal-600 enabled:active:bg-teal-700 shadow-xs transition flex items-center justify-center gap-2">
+        <span id="extractBtnText">사진을 먼저 선택해 주세요</span>
+      </button>
+    </section>
 
-    if data.get("status") != "success":
-        print(f"[오류] 서버 응답 실패: {data}")
-        return
+    <section id="resultSection" class="hidden bg-white rounded-2xl p-4 shadow-xs border border-slate-200 space-y-3">
+      <div class="flex items-center justify-between flex-wrap gap-2">
+        <span class="text-sm font-bold text-slate-800">추출 결과 (직접 편집 가능)</span>
+        <div id="ingredientToggleWrap" class="hidden flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg text-[11px] font-semibold">
+          <button id="fmtComma" onclick="formatIngredients('comma')" class="px-2 py-1 rounded-md bg-white text-teal-700 shadow-2xs">쉼표(,) 구분</button>
+          <button id="fmtLine" onclick="formatIngredients('line')" class="px-2 py-1 rounded-md text-slate-600">한 줄에 1개씩</button>
+        </div>
+      </div>
 
-    files = data.get("files", [])
-    if not files:
-        return
+      <textarea id="resultText" rows="12" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-sm leading-relaxed text-slate-800 focus:outline-none focus:border-teal-500"></textarea>
 
-    acked_ids = []
-    for f in files:
-        file_id = f["id"]
-        file_name = f["name"]
-        content = f["content"]
+      <!-- PC(OneDrive) 전송 버튼 -->
+      <button id="sendPcBtn" onclick="sendToPc()" class="w-full py-3 bg-indigo-600 active:bg-indigo-700 text-white rounded-xl font-bold text-xs shadow-xs flex items-center justify-center gap-1.5">
+        <span id="sendPcBtnText">☁️ PC(OneDrive) 폴더로 .txt + .json 전송</span>
+      </button>
 
-        save_path = os.path.join(ONEDRIVE_TARGET_DIR, file_name)
-        with open(save_path, "w", encoding="utf-8") as fp:
-            fp.write(content)
+      <div class="grid grid-cols-3 gap-2 text-xs font-bold">
+        <button onclick="copyAll()" class="py-2.5 bg-teal-600 active:bg-teal-700 text-white rounded-xl shadow-2xs">전체 복사</button>
+        <button onclick="copyIngredientsOnly()" class="py-2.5 bg-teal-50 active:bg-teal-100 text-teal-800 border border-teal-200 rounded-xl">전성분만 복사</button>
+        <button onclick="downloadTxt()" class="py-2.5 bg-slate-100 active:bg-slate-200 text-slate-700 rounded-xl">.txt 저장</button>
+      </div>
+    </section>
+  </main>
 
-        print(f"[저장 완료] {save_path}")
-        acked_ids.append(file_id)
+  <!-- API 키 설정 모달 -->
+  <div id="apiModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
+      <h2 class="font-bold text-base text-slate-800">Google AI Studio API 키 설정</h2>
+      <p class="text-xs text-slate-600 leading-relaxed">발급받은 Gemini API 키를 입력하면 기기 브라우저에만 안전하게 저장됩니다.</p>
+      <input id="apiKeyInput" type="password" placeholder="AIzaSy..." class="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:border-teal-600" />
+      <div class="flex justify-end gap-2 text-xs font-bold">
+        <button onclick="closeModal('apiModal')" class="px-4 py-2.5 text-slate-500">닫기</button>
+        <button onclick="saveApiKey()" class="px-4 py-2.5 bg-teal-600 text-white rounded-xl">저장하기</button>
+      </div>
+    </div>
+  </div>
 
-    # PC 저장이 완료된 파일은 클라우드 임시 폴더에서 휴지통으로 정리
-    if acked_ids:
-        ids_param = urllib.parse.quote(",".join(acked_ids))
-        ack_req = urllib.request.Request(f"{WEB_APP_URL}?action=ack&ids={ids_param}")
-        with urllib.request.urlopen(ack_req, timeout=20) as ack_resp:
-            ack_resp.read()
+  <!-- Google Apps Script 웹 앱 URL 설정 모달 -->
+  <div id="webhookModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
+      <h2 class="font-bold text-base text-slate-800">PC 연동 웹 앱 URL 설정</h2>
+      <p class="text-xs text-slate-600 leading-relaxed">Google Apps Script에서 배포한 웹 앱 URL(<code>https://script.google.com/macros/s/.../exec</code>)을 입력해 주세요.</p>
+      <input id="webhookUrlInput" type="url" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs focus:outline-none focus:border-indigo-600" />
+      <div class="flex justify-end gap-2 text-xs font-bold">
+        <button onclick="closeModal('webhookModal')" class="px-4 py-2.5 text-slate-500">닫기</button>
+        <button onclick="saveWebhookUrl()" class="px-4 py-2.5 bg-indigo-600 text-white rounded-xl">저장하기</button>
+      </div>
+    </div>
+  </div>
 
+  <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-full shadow-lg z-50"></div>
 
-if __name__ == "__main__":
-    if "script.google.com" not in WEB_APP_URL:
-        print("오류: WEB_APP_URL 변수에 Google Apps Script 웹 앱 URL을 먼저 입력해 주세요.")
-        exit(1)
+  <script>
+    let currentBase64 = "";
+    let currentMimeType = "image/jpeg";
+    let rotation = 0;
+    let currentMode = "tagged";
+    let rawIngredientList = [];
 
-    print(f"OneDrive 동기화 폴더: {ONEDRIVE_TARGET_DIR}")
-    print("스마트폰 전송 대기 중... (종료하려면 Ctrl+C)\n")
+    window.addEventListener("DOMContentLoaded", () => {
+      const savedKey = localStorage.getItem("gemini_api_key");
+      if (!savedKey) {
+        document.getElementById("apiAlert").classList.remove("hidden");
+      } else {
+        document.getElementById("apiKeyInput").value = savedKey;
+      }
+      const savedWebhook = localStorage.getItem("gas_webhook_url");
+      if (savedWebhook) {
+        document.getElementById("webhookUrlInput").value = savedWebhook;
+      }
+      setupManifest();
+    });
 
-    while True:
-        try:
-            fetch_and_sync()
-        except Exception as e:
-            print(f"[통신 대기/재시도] {e}")
-        time.sleep(POLL_INTERVAL)
+    function setupManifest() {
+      const manifest = {
+        name: "화장품 뒷면 추출기 V3.3",
+        short_name: "화장품 OCR",
+        start_url: ".",
+        display: "standalone",
+        background_color: "#f8fafc",
+        theme_color: "#0f766e",
+        icons: [{
+          src: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%230f766e'/><text x='50' y='68' font-size='55' text-anchor='middle'>🧴</text></svg>",
+          sizes: "192x192",
+          type: "image/svg+xml"
+        }]
+      };
+      const link = document.createElement("link");
+      link.rel = "manifest";
+      link.href = "data:application/manifest+json," + encodeURIComponent(JSON.stringify(manifest));
+      document.head.appendChild(link);
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById("toast");
+      toast.textContent = msg;
+      toast.classList.remove("hidden");
+      setTimeout(() => toast.classList.add("hidden"), 2500);
+    }
+
+    function openModal(id) { document.getElementById(id).classList.remove("hidden"); }
+    function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
+
+    function saveApiKey() {
+      const key = document.getElementById("apiKeyInput").value.trim();
+      if (!key) return showToast("API 키를 입력해 주세요.");
+      localStorage.setItem("gemini_api_key", key);
+      document.getElementById("apiAlert").classList.add("hidden");
+      closeModal("apiModal");
+      showToast("API 키가 저장되었습니다.");
+    }
+
+    function saveWebhookUrl() {
+      const url = document.getElementById("webhookUrlInput").value.trim();
+      if (!url || !url.startsWith("https://script.google.com/")) {
+        return showToast("올바른 Google Apps Script 웹 앱 URL을 입력해 주세요.");
+      }
+      localStorage.setItem("gas_webhook_url", url);
+      closeModal("webhookModal");
+      showToast("PC 연동 URL이 저장되었습니다.");
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      document.querySelectorAll(".mode-btn").forEach(btn => {
+        btn.classList.remove("bg-white", "text-teal-700", "shadow-xs");
+        btn.classList.add("text-slate-600");
+      });
+      const active = document.getElementById("mode-" + mode);
+      active.classList.add("bg-white", "text-teal-700", "shadow-xs");
+      active.classList.remove("text-slate-600");
+    }
+
+    function handleImageUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      rotation = 0;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement("canvas");
+          const maxDim = 1500;
+          let w = img.width, h = img.height;
+          if (w > maxDim || h > maxDim) {
+            if (w > h) { h = Math.round(h * maxDim / w); w = maxDim; }
+            else { w = Math.round(w * maxDim / h); h = maxDim; }
+          }
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+          currentBase64 = dataUrl.split(",")[1];
+          currentMimeType = "image/jpeg";
+          const preview = document.getElementById("previewImage");
+          preview.src = dataUrl;
+          preview.style.transform = "rotate(0deg)";
+          document.getElementById("previewContainer").classList.remove("hidden");
+          const btn = document.getElementById("extractBtn");
+          btn.disabled = false;
+          document.getElementById("extractBtnText").textContent = "✨ 텍스트 추출하기";
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function rotateImage() {
+      rotation = (rotation + 90) % 360;
+      const preview = document.getElementById("previewImage");
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        if (rotation % 180 !== 0) { canvas.width = img.height; canvas.height = img.width; }
+        else { canvas.width = img.width; canvas.height = img.height; }
+        const ctx = canvas.getContext("2d");
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate((rotation * Math.PI) / 180);
+        ctx.drawImage(img, -img.width / 2, -img.height / 2);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+        currentBase64 = dataUrl.split(",")[1];
+        preview.src = dataUrl;
+        rotation = 0;
+      };
+      img.src = preview.src;
+    }
+
+    function clearImage() {
+      currentBase64 = "";
+      document.getElementById("previewContainer").classList.add("hidden");
+      const btn = document.getElementById("extractBtn");
+      btn.disabled = true;
+      document.getElementById("extractBtnText").textContent = "사진을 먼저 선택해 주세요";
+    }
+
+    function getPromptByMode() {
+      const baseRule = `당신은 대한민국 식약처 화장품 표기법 및 전성분 표준명칭에 정통한 OCR 전문가입니다.
+이미지 속 텍스트를 판독할 때 다음 규칙을 엄격히 지키세요:
+1. 인쇄 너비 때문에 단어 중간에서 줄바꿈된 경우(예: '코코-\\n베타인', '아세틸헥\\n사펩타이드-8', '파\\n스향나무잎추출물') 반드시 문맥에 맞게 한 줄로 자연스럽게 이어 붙이세요.
+2. 빛 반사나 작은 글씨로 인한 성분명 오탈자(예: '1.2-핵산다이올' -> '1,2-헥산다이올')는 대한민국 화장품 성분 표준명칭 기준으로 정확히 보정하세요.
+3. 불필요한 인사말이나 설명 없이 결과 텍스트만 출력하세요.`;
+
+      if (currentMode === "ingredients") {
+        return `${baseRule}\n\n이미지에서 [전성분] 항목에 해당하는 성분명만 추출하여 쉼표(, )로 구분된 한 줄의 텍스트로 출력하세요. '[전성분]' 머리말은 제외하고 성분 나열만 출력하세요.`;
+      }
+      if (currentMode === "raw") {
+        return `${baseRule}\n\n이미지 속 모든 텍스트를 원문 순서대로 추출하되, 단어 중간이 끊긴 줄바꿈만 자연스럽게 이어 붙여 출력하세요.`;
+      }
+      return `${baseRule}\n\n이미지 속 텍스트를 읽고, 구분 가능한 모든 항목 및 섹션 제목 앞에 대괄호 태그([제품명], [기능성 화장품 정보], [효능효과], [용법용량], [사용방법], [전성분], [사용할 때의 주의사항], [화장품제조업자], [화장품책임판매업자], [제조번호 및 사용기한], [고객상담실] 등 및 영문 소제목 [The scent of ...] 등)를 붙여 문단별로 깔끔하게 정리해 출력하세요. 특히 [전성분] 항목 내부 성분들은 줄바꿈 없이 쉼표(, )로 이어서 한 문단으로 출력하세요.`;
+    }
+
+    async function extractText() {
+      const apiKey = (localStorage.getItem("gemini_api_key") || "").trim();
+      if (!apiKey) {
+        openModal("apiModal");
+        return showToast("먼저 Gemini API 키를 입력해 주세요.");
+      }
+      if (!currentBase64) return;
+
+      const btn = document.getElementById("extractBtn");
+      const btnText = document.getElementById("extractBtnText");
+      btn.disabled = true;
+      btnText.textContent = "⏳ AI가 정밀 판독 중입니다...";
+
+      const modelsToTry = ["gemini-3.5-flash-lite", "gemini-3.5-flash"];
+      let success = false;
+      let errorLogs = [];
+
+      for (const modelName of modelsToTry) {
+        try {
+          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{
+                parts: [
+                  { text: getPromptByMode() },
+                  { inline_data: { mime_type: currentMimeType, data: currentBase64 } }
+                ]
+              }],
+              generationConfig: { temperature: 0.1 }
+            })
+          });
+
+          const data = await res.json();
+          if (!res.ok) {
+            errorLogs.push(`[${modelName}] ${data.error?.message || "HTTP " + res.status}`);
+            continue;
+          }
+
+          const output = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+          document.getElementById("resultText").value = output;
+          document.getElementById("resultSection").classList.remove("hidden");
+
+          if (currentMode === "ingredients") {
+            rawIngredientList = output.split(",").map(s => s.trim()).filter(Boolean);
+            document.getElementById("ingredientToggleWrap").classList.remove("hidden");
+          } else {
+            document.getElementById("ingredientToggleWrap").classList.add("hidden");
+          }
+          showToast("추출이 완료되었습니다!");
+          success = true;
+          break;
+        } catch (err) {
+          errorLogs.push(`[${modelName}] ${err.message}`);
+        }
+      }
+
+      if (!success) {
+        alert("추출에 실패했습니다:\n\n" + errorLogs.join("\n\n"));
+      }
+
+      btn.disabled = false;
+      btnText.textContent = "✨ 다시 추출하기";
+    }
+
+    async function sendToPc() {
+      const webhookUrl = (localStorage.getItem("gas_webhook_url") || "").trim();
+      if (!webhookUrl) {
+        openModal("webhookModal");
+        return showToast("먼저 PC 연동 웹 앱 URL을 입력해 주세요.");
+      }
+
+      const text = document.getElementById("resultText").value.trim();
+      if (!text) return showToast("전송할 추출 결과가 없습니다.");
+
+      const btn = document.getElementById("sendPcBtn");
+      const btnText = document.getElementById("sendPcBtnText");
+      btn.disabled = true;
+      btnText.textContent = "⏳ 클라우드 브릿지로 전송 중...";
+
+      try {
+        const res = await fetch(webhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({ text: text, mode: currentMode })
+        });
+        const data = await res.json();
+        if (data.status === "success") {
+          showToast(`전송 완료! (${data.fileName})`);
+        } else {
+          alert("전송 오류: " + (data.message || "알 수 없는 오류"));
+        }
+      } catch (err) {
+        alert("네트워크 전송 실패: " + err.message);
+      } finally {
+        btn.disabled = false;
+        btnText.textContent = "☁️ PC(OneDrive) 폴더로 .txt + .json 전송";
+      }
+    }
+
+    function formatIngredients(type) {
+      if (!rawIngredientList.length) return;
+      const box = document.getElementById("resultText");
+      const btnComma = document.getElementById("fmtComma");
+      const btnLine = document.getElementById("fmtLine");
+
+      if (type === "line") {
+        box.value = rawIngredientList.join("\n");
+        btnLine.classList.add("bg-white", "text-teal-700", "shadow-2xs");
+        btnComma.classList.remove("bg-white", "text-teal-700", "shadow-2xs");
+      } else {
+        box.value = rawIngredientList.join(", ");
+        btnComma.classList.add("bg-white", "text-teal-700", "shadow-2xs");
+        btnLine.classList.remove("bg-white", "text-teal-700", "shadow-2xs");
+      }
+    }
+
+    function copyAll() {
+      const text = document.getElementById("resultText").value;
+      navigator.clipboard.writeText(text).then(() => showToast("전체 텍스트가 복사되었습니다."));
+    }
+
+    function copyIngredientsOnly() {
+      const text = document.getElementById("resultText").value;
+      const match = text.match(/\[전성분\]\s*([^\n\[]+)/);
+      const target = match ? match[1].trim() : text;
+      navigator.clipboard.writeText(target).then(() => showToast("전성분만 클립보드에 복사되었습니다."));
+    }
+
+    function downloadTxt() {
+      const text = document.getElementById("resultText").value;
+      const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `cosmetic_ocr_${new Date().toISOString().slice(0,10)}.txt`;
+      a.click();
+    }
+  </script>
+</body>
+</html>
