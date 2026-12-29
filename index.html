@@ -110,6 +110,22 @@
         <button onclick="downloadTxt()" class="py-2.5 bg-slate-100 active:bg-slate-200 text-slate-700 rounded-xl">.txt 저장</button>
       </div>
     </section>
+
+    <!-- PC 정밀 분석 결과 조회 패널 -->
+    <section class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200 space-y-3">
+      <div class="flex items-center justify-between">
+        <div>
+          <h2 class="text-sm font-bold text-slate-800">PC 정밀 안전성 분석 결과</h2>
+          <p class="text-[11px] text-slate-500">배치 파일 실행 후 최신 결과를 불러옵니다.</p>
+        </div>
+        <button id="loadPcResultsBtn" onclick="loadPcResults()" class="text-xs bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-3 py-1.5 rounded-lg font-bold">
+          🔄 불러오기
+        </button>
+      </div>
+      <div id="pcResultsList" class="space-y-2 text-xs text-slate-500">
+        버튼을 눌러 PC에서 계산된 안전성 결과를 확인하세요.
+      </div>
+    </section>
   </main>
 
   <!-- API 키 설정 모달 -->
@@ -347,7 +363,7 @@
         responsible_seller: responsibleSeller,
         ingredients_raw: ingredientsRaw,
         raw_text: rawText,
-        text: rawText // 기존 Google Apps Script 하위 호환용
+        text: rawText
       };
     }
 
@@ -453,7 +469,6 @@
             document.getElementById("ingredientToggleWrap").classList.add("hidden");
           }
 
-          // V3.4: 추출 완료 즉시 1차 스크리닝 실행
           const parsed = parseTaggedBoxText(output);
           runQuickScreening(parsed.ingredients_raw, parsed.functional_info);
 
@@ -507,6 +522,48 @@
       } finally {
         btn.disabled = false;
         btnText.textContent = "☁️ PC(OneDrive) 폴더로 .txt + .json 전송";
+      }
+    }
+
+    async function loadPcResults() {
+      const webhookUrl = (localStorage.getItem("gas_webhook_url") || "").trim();
+      if (!webhookUrl) {
+        openModal("webhookModal");
+        return showToast("먼저 PC 연동 웹 앱 URL을 입력해 주세요.");
+      }
+
+      const listEl = document.getElementById("pcResultsList");
+      const btn = document.getElementById("loadPcResultsBtn");
+      btn.disabled = true;
+      btn.textContent = "⏳ 조회 중...";
+
+      try {
+        const res = await fetch(`${webhookUrl}?action=get_results&_t=${Date.now()}`);
+        const data = await res.json();
+        const items = data.results || [];
+
+        if (!items.length) {
+          listEl.innerHTML = `<div class="p-3 bg-slate-50 rounded-xl text-slate-500">아직 PC에서 전송된 분석 결과가 없습니다.</div>`;
+        } else {
+          listEl.innerHTML = items.map(item => `
+            <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-bold text-slate-800 truncate">${item.product_name || item.file_name}</div>
+                <div class="text-[11px] text-slate-500">${item.analyzed_at || ""} · DB 커버리지 ${item.db_coverage ?? "-"}%</div>
+              </div>
+              <div class="text-right shrink-0">
+                <div class="font-bold text-sm text-slate-800">${item.safety_grade || "-"}</div>
+                <div class="text-[11px] text-slate-600">총 위해도 <b>${item.total_risk ?? "-"}</b></div>
+              </div>
+            </div>
+          `).join("");
+          showToast(`최신 결과 ${items.length}건을 불러왔습니다.`);
+        }
+      } catch (err) {
+        listEl.innerHTML = `<div class="p-3 bg-rose-50 text-rose-700 rounded-xl">조회 실패: ${err.message}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔄 불러오기";
       }
     }
 
