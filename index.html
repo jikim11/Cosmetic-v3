@@ -122,7 +122,7 @@
           🔄 불러오기
         </button>
       </div>
-      <div id="pcResultsList" class="space-y-2 text-xs text-slate-500">
+      <div id="pcResultsList" class="space-y-2.5 text-xs text-slate-500">
         버튼을 눌러 PC에서 계산된 안전성 결과를 확인하세요.
       </div>
     </section>
@@ -525,6 +525,29 @@
       }
     }
 
+    // 위해도 0~10 기준 그래디언트 바 + 점 마커 렌더링
+    function renderRiskBar(rawRisk) {
+      const risk = Number(rawRisk);
+      const maxRisk = 10; // 기준 상한 (필요 시 조정)
+      const isValid = Number.isFinite(risk);
+      const pct = isValid ? Math.max(0, Math.min(100, (risk / maxRisk) * 100)) : 0;
+
+      return `
+        <div class="mt-2.5 pt-2 border-t border-slate-200/70">
+          <div class="relative h-2.5 w-full rounded-full" style="background: linear-gradient(90deg, #10b981 0%, #f59e0b 50%, #ef4444 100%);">
+            ${isValid ? `
+              <div class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-slate-900 shadow-sm" style="left: ${pct}%;" title="총 위해도 ${risk}"></div>
+            ` : ""}
+          </div>
+          <div class="flex justify-between text-[10px] text-slate-400 mt-1">
+            <span>0 (안전)</span>
+            <span>5 (주의)</span>
+            <span>10 (고위험)</span>
+          </div>
+        </div>
+      `;
+    }
+
     async function loadPcResults() {
       const webhookUrl = (localStorage.getItem("gas_webhook_url") || "").trim();
       if (!webhookUrl) {
@@ -546,15 +569,18 @@
           listEl.innerHTML = `<div class="p-3 bg-slate-50 rounded-xl text-slate-500">아직 PC에서 전송된 분석 결과가 없습니다.</div>`;
         } else {
           listEl.innerHTML = items.map(item => `
-            <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-2">
-              <div class="min-w-0">
-                <div class="font-bold text-slate-800 truncate">${item.product_name || item.file_name}</div>
-                <div class="text-[11px] text-slate-500">${item.analyzed_at || ""} · DB 커버리지 ${item.db_coverage ?? "-"}%</div>
+            <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+              <div class="flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="font-bold text-slate-800 truncate">${item.product_name || item.file_name}</div>
+                  <div class="text-[11px] text-slate-500">${item.analyzed_at || ""} · DB 커버리지 ${item.db_coverage ?? "-"}%</div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="font-bold text-sm text-slate-800">${item.safety_grade || "-"}</div>
+                  <div class="text-[11px] text-slate-600">총 위해도 <b>${item.total_risk ?? "-"}</b></div>
+                </div>
               </div>
-              <div class="text-right shrink-0">
-                <div class="font-bold text-sm text-slate-800">${item.safety_grade || "-"}</div>
-                <div class="text-[11px] text-slate-600">총 위해도 <b>${item.total_risk ?? "-"}</b></div>
-              </div>
+              ${renderRiskBar(item.total_risk)}
             </div>
           `).join("");
           showToast(`최신 결과 ${items.length}건을 불러왔습니다.`);
