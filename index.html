@@ -39,8 +39,8 @@
       <div class="grid grid-cols-2 gap-2.5">
         <label class="flex flex-col items-center justify-center gap-1.5 bg-teal-600 active:bg-teal-700 text-white py-3.5 px-3 rounded-xl font-semibold text-sm cursor-pointer shadow-xs transition">
           <span class="text-xl">📷</span>
-          <span>카메라 바로 촬영</span>
-          <input type="file" accept="image/*" capture="environment" class="hidden" onchange="handleImageUpload(event)" />
+          <span>카메라 / 사진 선택</span>
+          <input type="file" accept="image/*" class="hidden" onchange="handleImageUpload(event)" />
         </label>
         <label class="flex flex-col items-center justify-center gap-1.5 bg-slate-100 active:bg-slate-200 text-slate-700 py-3.5 px-3 rounded-xl font-semibold text-sm cursor-pointer border border-slate-200 transition">
           <span class="text-xl">🖼️</span>
@@ -135,4 +135,534 @@
       <p class="text-xs text-slate-600 leading-relaxed">발급받은 Gemini API 키를 입력하면 기기 브라우저에만 안전하게 저장됩니다.</p>
       <input id="apiKeyInput" type="password" placeholder="AIzaSy..." class="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:border-teal-600" />
       <div class="flex justify-end gap-2 text-xs font-bold">
-        <button onclick="closeModal('apiModal')"
+        <button onclick="closeModal('apiModal')" class="px-4 py-2.5 text-slate-500">닫기</button>
+        <button onclick="saveApiKey()" class="px-4 py-2.5 bg-teal-600 text-white rounded-xl">저장하기</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Google Apps Script 웹 앱 URL 설정 모달 -->
+  <div id="webhookModal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
+      <h2 class="font-bold text-base text-slate-800">PC 연동 웹 앱 URL 설정</h2>
+      <p class="text-xs text-slate-600 leading-relaxed">Google Apps Script에서 배포한 웹 앱 URL(<code>https://script.google.com/macros/s/.../exec</code>)을 입력해 주세요.</p>
+      <input id="webhookUrlInput" type="url" placeholder="https://script.google.com/macros/s/.../exec" class="w-full px-3 py-2.5 border border-slate-300 rounded-xl text-xs focus:outline-none focus:border-indigo-600" />
+      <div class="flex justify-end gap-2 text-xs font-bold">
+        <button onclick="closeModal('webhookModal')" class="px-4 py-2.5 text-slate-500">닫기</button>
+        <button onclick="saveWebhookUrl()" class="px-4 py-2.5 bg-indigo-600 text-white rounded-xl">저장하기</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="hidden fixed bottom-6 left-1/2 -translate-x-1/2 bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-full shadow-lg z-50"></div>
+
+  <script>
+    let currentBase64 = "";
+    let currentMimeType = "image/jpeg";
+    let rotation = 0;
+    let currentMode = "tagged";
+    let rawIngredientList = [];
+
+    // V3.4: 핵심 주의 성분 1차 스크리닝 DB (경량 내장형)
+    const SCREENING_RULES = [
+      { group: "배합한도 보존제", level: "주의", keywords: ["페녹시에탄올", "메틸파라벤", "프로필파라벤", "부틸파라벤", "에틸파라벤", "이소부틸파라벤", "소듐벤조에이트", "클로페네신", "이미다졸리디닐우레아", "디아졸리디닐우레아", "디엠디엠하이단토인"] },
+      { group: "자외선차단 성분", level: "확인", keywords: ["에칠헥실메톡시신나메이트", "옥토크릴렌", "호모살레이트", "에칠헥실살리실레이트", "부틸메톡시디벤조일메탄", "벤조페논-3", "징크옥사이드", "티타늄디옥사이드"] },
+      { group: "알레르기 유발 착향제", level: "주의", keywords: ["리모넨", "리날룰", "시트랄", "제라니올", "시트로넬올", "유제놀", "쿠마린", "벤질알코올", "벤질벤조에이트", "벤질살리실레이트", "신남알", "파네솔", "하이드록시시트로넬알", "헥실신남알"] },
+      { group: "자극·고함량 주의 성분", level: "주의", keywords: ["레티놀", "살리실릭애씨드", "글라이콜릭애씨드", "벤조일퍼옥사이드"] },
+      { group: "기능성 성분 포함", level: "확인", keywords: ["아데노신", "나이아신아마이드"] }
+    ];
+
+    window.addEventListener("DOMContentLoaded", () => {
+      const savedKey = localStorage.getItem("gemini_api_key");
+      if (!savedKey) {
+        document.getElementById("apiAlert").classList.remove("hidden");
+      } else {
+        document.getElementById("apiKeyInput").value = savedKey;
+      }
+      const savedWebhook = localStorage.getItem("gas_webhook_url");
+      if (savedWebhook) {
+        document.getElementById("webhookUrlInput").value = savedWebhook;
+      }
+      setupManifest();
+    });
+
+    function setupManifest() {
+      const manifest = {
+        name: "화장품 뒷면 추출기 V3.4",
+        short_name: "화장품 OCR",
+        start_url: ".",
+        display: "standalone",
+        background_color: "#f8fafc",
+        theme_color: "#0f766e",
+        icons: [{
+          src: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%230f766e'/><text x='50' y='68' font-size='55' text-anchor='middle'>🧴</text></svg>",
+          sizes: "192x192",
+          type: "image/svg+xml"
+        }]
+      };
+      const link = document.createElement("link");
+      link.rel = "manifest";
+      link.href = "data:application/manifest+json," + encodeURIComponent(JSON.stringify(manifest));
+      document.head.appendChild(link);
+    }
+
+    function showToast(msg) {
+      const toast = document.getElementById("toast");
+      toast.textContent = msg;
+      toast.classList.remove("hidden");
+      setTimeout(() => toast.classList.add("hidden"), 2500);
+    }
+
+    function openModal(id) { document.getElementById(id).classList.remove("hidden"); }
+    function closeModal(id) { document.getElementById(id).classList.add("hidden"); }
+
+    function saveApiKey() {
+      const key = document.getElementById("apiKeyInput").value.trim();
+      if (!key) return showToast("API 키를 입력해 주세요.");
+      localStorage.setItem("gemini_api_key", key);
+      document.getElementById("apiAlert").classList.add("hidden");
+      closeModal("apiModal");
+      showToast("API 키가 저장되었습니다.");
+    }
+
+    function saveWebhookUrl() {
+      const url = document.getElementById("webhookUrlInput").value.trim();
+      if (!url || !url.startsWith("https://script.google.com/")) {
+        return showToast("올바른 Google Apps Script 웹 앱 URL을 입력해 주세요.");
+      }
+      localStorage.setItem("gas_webhook_url", url);
+      closeModal("webhookModal");
+      showToast("PC 연동 URL이 저장되었습니다.");
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      document.querySelectorAll(".mode-btn").forEach(btn => {
+        btn.classList.remove("bg-white", "text-teal-700", "shadow-xs");
+        btn.classList.add("text-slate-600");
+      });
+      const active = document.getElementById("mode-" + mode);
+      active.classList.add("bg-white", "text-teal-700", "shadow-xs");
+      active.classList.remove("text-slate-600");
+    }
+
+    // 진단 알림 및 예외 처리가 포함된 이미지 업로드 함수
+    function handleImageUpload(e) {
+      try {
+        const file = e.target.files && e.target.files[0];
+        if (!file) {
+          alert("선택된 사진 파일이 없습니다.");
+          return;
+        }
+        rotation = 0;
+        const reader = new FileReader();
+        reader.onerror = () => alert("사진 파일을 읽는 중 오류가 발생했습니다.");
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onerror = () => alert("이미지 형식을 불러올 수 없습니다. (JPEG/PNG로 다시 시도해 주세요.)");
+          img.onload = () => {
+            const canvas = document.createElement("canvas");
+            const maxDim = 1500;
+            let w = img.width, h = img.height;
+            if (w > maxDim || h > maxDim) {
+              if (w > h) { h = Math.round(h * maxDim / w); w = maxDim; }
+              else { w = Math.round(w * maxDim / h); h = maxDim; }
+            }
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, w, h);
+            const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+            currentBase64 = dataUrl.split(",")[1];
+            currentMimeType = "image/jpeg";
+            const preview = document.getElementById("previewImage");
+            preview.src = dataUrl;
+            preview.style.transform = "rotate(0deg)";
+            document.getElementById("previewContainer").classList.remove("hidden");
+            const btn = document.getElementById("extractBtn");
+            btn.disabled = false;
+            document.getElementById("extractBtnText").textContent = "✨ 텍스트 추출하기";
+          };
+          img.src = ev.target.result;
+        };
+        reader.readAsDataURL(file);
+        e.target.value = "";
+      } catch (err) {
+        alert("사진 처리 오류: " + err.message);
+      }
+    }
+
+    function rotateImage() {
+      rotation = (rotation + 90) % 360;
+      const preview = document.getElementById("previewImage");
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        if (rotation % 180 !== 0) { canvas.width = img.height; canvas.height = img.width; }
+        else { canvas.width = img.width; canvas.height = img.height; }
+        const ctx = canvas.getContext("2d");
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate((rotation * Math.PI) / 180);
+        ctx.drawImage(img, -img.width / 2, -img.height / 2);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+        currentBase64 = dataUrl.split(",")[1];
+        preview.src = dataUrl;
+        rotation = 0;
+      };
+      img.src = preview.src;
+    }
+
+    function clearImage() {
+      currentBase64 = "";
+      document.getElementById("previewContainer").classList.add("hidden");
+      const btn = document.getElementById("extractBtn");
+      btn.disabled = true;
+      document.getElementById("extractBtnText").textContent = "사진을 먼저 선택해 주세요";
+    }
+
+    function getPromptByMode() {
+      const baseRule = `당신은 대한민국 식약처 화장품 표기법 및 전성분 표준명칭에 정통한 OCR 전문가입니다.
+이미지 속 텍스트를 판독할 때 다음 규칙을 엄격히 지키세요:
+1. 인쇄 너비 때문에 단어 중간에서 줄바꿈된 경우(예: '코코-\\n베타인', '아세틸헥\\n사펩타이드-8', '파\\n스향나무잎추출물') 반드시 문맥에 맞게 한 줄로 자연스럽게 이어 붙이세요.
+2. 빛 반사나 작은 글씨로 인한 성분명 오탈자(예: '1.2-핵산다이올' -> '1,2-헥산다이올')는 대한민국 화장품 성분 표준명칭 기준으로 정확히 보정하세요.
+3. 마케팅용 컨셉, 홍보 문구, 영문 슬로건은 추출하지 말고 법정 표시사항만 추출하세요.
+4. 불필요한 인사말이나 설명 없이 결과 텍스트만 출력하세요.`;
+
+      if (currentMode === "ingredients") {
+        return `${baseRule}\n\n이미지에서 [전성분] 항목에 해당하는 성분명만 추출하여 쉼표(, )로 구분된 한 줄의 텍스트로 출력하세요. '[전성분]' 머리말은 제외하고 성분 나열만 출력하세요.`;
+      }
+      if (currentMode === "raw") {
+        return `${baseRule}\n\n이미지 속 법정 표시사항 텍스트를 원문 순서대로 추출하되, 단어 중간이 끊긴 줄바꿈만 자연스럽게 이어 붙여 출력하세요.`;
+      }
+      return `${baseRule}\n\n이미지 속 법정 표시사항만 읽고, 다음 대괄호 태그를 붙여 문단별로 깔끔하게 정리해 출력하세요: [제품명], [용량], [기능성 화장품 정보], [효능효과], [용법용량], [사용방법], [전성분], [사용할 때의 주의사항], [화장품제조업자], [화장품책임판매업자], [제조번호 및 사용기한], [고객상담실]. 마케팅 컨셉·홍보 문구·영문 소제목은 제외하세요. 특히 [전성분] 항목 내부 성분들은 줄바꿈 없이 쉼표(, )로 이어서 한 문단으로 출력하세요.`;
+    }
+
+    // V3.4: [라벨] raw_text -> 고정 키 JSON 파싱
+    function parseTaggedBoxText(rawText) {
+      const getSection = (labelRegex) => {
+        const m = rawText.match(new RegExp(`\\[(?:${labelRegex})\\]\\s*([\\s\\S]*?)(?=\\n\\s*\\[|$)`, "i"));
+        return m ? m[1].trim() : "";
+      };
+
+      const productName = getSection("제품명");
+      const functionalInfo = getSection("기능성\\s*화장품\\s*정보|기능성\\s*정보");
+      const manufacturer = getSection("화장품\\s*제조업자|제조업자");
+      const responsibleSeller = getSection("화장품\\s*책임판매업자|책임판매업자");
+      const volumeRaw = getSection("용량|내용량");
+      const ingredientsRaw = currentMode === "ingredients"
+        ? rawText.trim()
+        : getSection("전성분");
+
+      let volumeValue = null;
+      let volumeUnit = "";
+      const volMatch = volumeRaw.match(/(\d+(?:\.\d+)?)\s*(ml|mL|g|G|kg|L|매|개)/);
+      if (volMatch) {
+        volumeValue = parseFloat(volMatch[1]);
+        volumeUnit = volMatch[2];
+      }
+
+      return {
+        schema_version: "1.0",
+        request_id: `${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}_${Math.random().toString(36).slice(2, 6)}`,
+        extracted_at: new Date().toISOString().replace("T", " ").slice(0, 19),
+        mode: currentMode,
+        product_name: productName,
+        volume_value: volumeValue,
+        volume_unit: volumeUnit,
+        functional_info: functionalInfo,
+        manufacturer: manufacturer,
+        responsible_seller: responsibleSeller,
+        ingredients_raw: ingredientsRaw,
+        raw_text: rawText,
+        text: rawText
+      };
+    }
+
+    // V3.4: 1차 경량 스크리닝 실행 및 UI 반영
+    function runQuickScreening(ingredientsText, functionalInfo) {
+      const summaryEl = document.getElementById("screening-summary");
+      const detailsEl = document.getElementById("screening-details");
+      const warnEl = document.getElementById("functional-warning");
+
+      if (currentMode === "tagged") {
+        warnEl.classList.toggle("hidden", !!functionalInfo);
+      } else {
+        warnEl.classList.add("hidden");
+      }
+
+      const normalized = (ingredientsText || "").replace(/\s+/g, "");
+      if (!normalized) {
+        summaryEl.textContent = "⚠️ 전성분이 비어 있습니다 (재촬영 또는 직접 입력 필요)";
+        summaryEl.className = "text-xs font-bold text-rose-700";
+        detailsEl.innerHTML = "";
+        return;
+      }
+
+      const hits = [];
+      for (const rule of SCREENING_RULES) {
+        const matched = rule.keywords.filter(kw => normalized.includes(kw.replace(/\s+/g, "")));
+        if (matched.length > 0) {
+          hits.push({ group: rule.group, level: rule.level, matched });
+        }
+      }
+
+      if (hits.length === 0) {
+        summaryEl.textContent = "🟢 1차 스크리닝: 주요 주의·한도 성분 미검출";
+        summaryEl.className = "text-xs font-bold text-emerald-700";
+        detailsEl.textContent = "정밀 배합비 및 안전도 분석은 PC cosmetic_agent에서 수행하세요.";
+      } else {
+        const hasCaution = hits.some(h => h.level === "주의");
+        summaryEl.textContent = hasCaution
+          ? "🟡 1차 스크리닝: 주의·한도 성분 포함"
+          : "🔵 1차 스크리닝: 기능성 성분 포함";
+        summaryEl.className = hasCaution
+          ? "text-xs font-bold text-amber-700"
+          : "text-xs font-bold text-blue-700";
+        detailsEl.innerHTML = hits
+          .map(h => `<div>• <b>${h.group}</b>: ${h.matched.join(", ")}</div>`)
+          .join("");
+      }
+    }
+
+    function refreshScreeningFromEditor() {
+      const currentText = document.getElementById("resultText").value.trim();
+      const parsed = parseTaggedBoxText(currentText);
+      runQuickScreening(parsed.ingredients_raw, parsed.functional_info);
+    }
+
+    async function extractText() {
+      const apiKey = (localStorage.getItem("gemini_api_key") || "").trim();
+      if (!apiKey) {
+        openModal("apiModal");
+        return showToast("먼저 Gemini API 키를 입력해 주세요.");
+      }
+      if (!currentBase64) return;
+
+      const btn = document.getElementById("extractBtn");
+      const btnText = document.getElementById("extractBtnText");
+      btn.disabled = true;
+      btnText.textContent = "⏳ AI가 정밀 판독 중입니다...";
+
+      const modelsToTry = ["gemini-3.5-flash-lite", "gemini-3.5-flash"];
+      let success = false;
+      let errorLogs = [];
+
+      for (const modelName of modelsToTry) {
+        try {
+          const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{
+                parts: [
+                  { text: getPromptByMode() },
+                  { inline_data: { mime_type: currentMimeType, data: currentBase64 } }
+                ]
+              }],
+              generationConfig: { temperature: 0.1 }
+            })
+          });
+
+          const data = await res.json();
+          if (!res.ok) {
+            errorLogs.push(`[${modelName}] ${data.error?.message || "HTTP " + res.status}`);
+            continue;
+          }
+
+          const output = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || "";
+          document.getElementById("resultText").value = output;
+          document.getElementById("resultSection").classList.remove("hidden");
+
+          if (currentMode === "ingredients") {
+            rawIngredientList = output.split(",").map(s => s.trim()).filter(Boolean);
+            document.getElementById("ingredientToggleWrap").classList.remove("hidden");
+          } else {
+            document.getElementById("ingredientToggleWrap").classList.add("hidden");
+          }
+
+          const parsed = parseTaggedBoxText(output);
+          runQuickScreening(parsed.ingredients_raw, parsed.functional_info);
+
+          showToast("추출이 완료되었습니다!");
+          success = true;
+          break;
+        } catch (err) {
+          errorLogs.push(`[${modelName}] ${err.message}`);
+        }
+      }
+
+      if (!success) {
+        alert("추출에 실패했습니다:\n\n" + errorLogs.join("\n\n"));
+      }
+
+      btn.disabled = false;
+      btnText.textContent = "✨ 다시 추출하기";
+    }
+
+    async function sendToPc() {
+      const webhookUrl = (localStorage.getItem("gas_webhook_url") || "").trim();
+      if (!webhookUrl) {
+        openModal("webhookModal");
+        return showToast("먼저 PC 연동 웹 앱 URL을 입력해 주세요.");
+      }
+
+      const text = document.getElementById("resultText").value.trim();
+      if (!text) return showToast("전송할 추출 결과가 없습니다.");
+
+      const payload = parseTaggedBoxText(text);
+
+      const btn = document.getElementById("sendPcBtn");
+      const btnText = document.getElementById("sendPcBtnText");
+      btn.disabled = true;
+      btnText.textContent = "⏳ 클라우드 브릿지로 전송 중...";
+
+      try {
+        const res = await fetch(webhookUrl, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.status === "success") {
+          showToast(`전송 완료! (${data.fileName})`);
+        } else {
+          alert("전송 오류: " + (data.message || "알 수 없는 오류"));
+        }
+      } catch (err) {
+        alert("네트워크 전송 실패: " + err.message);
+      } finally {
+        btn.disabled = false;
+        btnText.textContent = "☁️ PC(OneDrive) 폴더로 .txt + .json 전송";
+      }
+    }
+
+    // 위해도 0~10 기준 4단계 분류 (안전 / 보통 / 주의 / 경고) 및 소수 첫째 자리 포맷
+    function getSafetyGrade4(rawRisk, fallbackGrade) {
+      const risk = Number(rawRisk);
+      if (fallbackGrade && String(fallbackGrade).trim()) return String(fallbackGrade).trim();
+      if (!Number.isFinite(risk)) return "-";
+      if (risk < 2.5) return "🟢 안전";
+      if (risk < 5.0) return "🔵 보통";
+      if (risk < 7.5) return "🟡 주의";
+      return "🔴 경고";
+    }
+
+    // 위해도 0~10 기준 4단계 그래디언트 바 + 점 마커 렌더링
+    function renderRiskBar(rawRisk) {
+      const risk = Number(rawRisk);
+      const maxRisk = 10; // 기준 상한 (필요 시 조정)
+      const isValid = Number.isFinite(risk);
+      const pct = isValid ? Math.max(0, Math.min(100, (risk / maxRisk) * 100)) : 0;
+      const displayRisk = isValid ? risk.toFixed(1) : "-";
+
+      return `
+        <div class="mt-2.5 pt-2 border-t border-slate-200/70">
+          <div class="relative h-2.5 w-full rounded-full" style="background: linear-gradient(90deg, #10b981 0%, #3b82f6 33%, #f59e0b 66%, #ef4444 100%);">
+            ${isValid ? `
+              <div class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-slate-900 shadow-sm" style="left: ${pct}%;" title="총 위해도 ${displayRisk}"></div>
+            ` : ""}
+          </div>
+          <div class="grid grid-cols-4 text-[10px] text-slate-400 mt-1 text-center">
+            <span class="text-left">안전 (0)</span>
+            <span>보통 (2.5)</span>
+            <span>주의 (5.0)</span>
+            <span class="text-right">경고 (7.5+)</span>
+          </div>
+        </div>
+      `;
+    }
+
+    async function loadPcResults() {
+      const webhookUrl = (localStorage.getItem("gas_webhook_url") || "").trim();
+      if (!webhookUrl) {
+        openModal("webhookModal");
+        return showToast("먼저 PC 연동 웹 앱 URL을 입력해 주세요.");
+      }
+
+      const listEl = document.getElementById("pcResultsList");
+      const btn = document.getElementById("loadPcResultsBtn");
+      btn.disabled = true;
+      btn.textContent = "⏳ 조회 중...";
+
+      try {
+        const res = await fetch(`${webhookUrl}?action=get_results&_t=${Date.now()}`);
+        const data = await res.json();
+        const items = data.results || [];
+
+        if (!items.length) {
+          listEl.innerHTML = `<div class="p-3 bg-slate-50 rounded-xl text-slate-500">아직 PC에서 전송된 분석 결과가 없습니다.</div>`;
+        } else {
+          // 가장 최신(방금 사진 찍어 분석한) 신규 제품 1건만 표시
+          const latestOnly = items.slice(0, 1);
+
+          listEl.innerHTML = latestOnly.map(item => {
+            const riskNum = Number(item.total_risk);
+            const displayRisk = Number.isFinite(riskNum) ? riskNum.toFixed(1) : "-";
+            const gradeLabel = getSafetyGrade4(item.total_risk, item.safety_grade);
+
+            return `
+              <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="font-bold text-slate-800 truncate">${item.product_name || item.file_name}</div>
+                    <div class="text-[11px] text-slate-500">${item.analyzed_at || ""} · DB 커버리지 ${item.db_coverage ?? "-"}%</div>
+                  </div>
+                  <div class="text-right shrink-0">
+                    <div class="font-bold text-sm text-slate-800">${gradeLabel}</div>
+                    <div class="text-[11px] text-slate-600">총 위해도 <b>${displayRisk}</b></div>
+                  </div>
+                </div>
+                ${renderRiskBar(item.total_risk)}
+              </div>
+            `;
+          }).join("");
+          showToast("최신 신규 제품 결과를 불러왔습니다.");
+        }
+      } catch (err) {
+        listEl.innerHTML = `<div class="p-3 bg-rose-50 text-rose-700 rounded-xl">조회 실패: ${err.message}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "🔄 불러오기";
+      }
+    }
+
+    function formatIngredients(type) {
+      if (!rawIngredientList.length) return;
+      const box = document.getElementById("resultText");
+      const btnComma = document.getElementById("fmtComma");
+      const btnLine = document.getElementById("fmtLine");
+
+      if (type === "line") {
+        box.value = rawIngredientList.join("\n");
+        btnLine.classList.add("bg-white", "text-teal-700", "shadow-2xs");
+        btnComma.classList.remove("bg-white", "text-teal-700", "shadow-2xs");
+      } else {
+        box.value = rawIngredientList.join(", ");
+        btnComma.classList.add("bg-white", "text-teal-700", "shadow-2xs");
+        btnLine.classList.remove("bg-white", "text-teal-700", "shadow-2xs");
+      }
+    }
+
+    function copyAll() {
+      const text = document.getElementById("resultText").value;
+      navigator.clipboard.writeText(text).then(() => showToast("전체 텍스트가 복사되었습니다."));
+    }
+
+    function copyIngredientsOnly() {
+      const text = document.getElementById("resultText").value;
+      const match = text.match(/\[전성분\]\s*([^\n\[]+)/);
+      const target = match ? match[1].trim() : text;
+      navigator.clipboard.writeText(target).then(() => showToast("전성분만 클립보드에 복사되었습니다."));
+    }
+
+    function downloadTxt() {
+      const text = document.getElementById("resultText").value;
+      const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `cosmetic_ocr_${new Date().toISOString().slice(0,10)}.txt`;
+      a.click();
+    }
+  </script>
+</body>
+</html>
