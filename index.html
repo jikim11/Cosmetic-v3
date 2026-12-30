@@ -39,8 +39,8 @@
       <div class="grid grid-cols-2 gap-2.5">
         <label class="flex flex-col items-center justify-center gap-1.5 bg-teal-600 active:bg-teal-700 text-white py-3.5 px-3 rounded-xl font-semibold text-sm cursor-pointer shadow-xs transition">
           <span class="text-xl">📷</span>
-          <span>카메라 / 사진 선택</span>
-          <input type="file" accept="image/*" class="hidden" onchange="handleImageUpload(event)" />
+          <span>카메라 바로 촬영</span>
+          <input type="file" accept="image/*" capture="environment" class="hidden" onchange="handleImageUpload(event)" />
         </label>
         <label class="flex flex-col items-center justify-center gap-1.5 bg-slate-100 active:bg-slate-200 text-slate-700 py-3.5 px-3 rounded-xl font-semibold text-sm cursor-pointer border border-slate-200 transition">
           <span class="text-xl">🖼️</span>
